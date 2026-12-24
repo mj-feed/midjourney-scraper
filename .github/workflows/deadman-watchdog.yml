@@ -1,0 +1,38 @@
+name: deadman-watchdog
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    steps:
+      - name: check grind-engine commit recency (dead-man switch)
+        env:
+          DM_PAT: ${{ secrets.DM_PAT }}
+        run: |
+          set -e
+          LAST=$(curl -s -H "Authorization: Bearer $DM_PAT" \
+            "https://api.github.com/repos/wesisad5/grind-engine/commits/main" \
+            | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['commit']['committer']['date'])")
+          AGE=$(( $(date +%s) - $(date -d "$LAST" +%s) ))
+          echo "latest grind-engine main commit: $LAST (${AGE}s ago; alarm threshold 93600s = 26h)"
+          if [ "$AGE" -gt 93600 ]; then
+            OPEN=$(curl -s -H "Authorization: Bearer $DM_PAT" \
+              "https://api.github.com/repos/wesisad5/grind-engine/issues?state=open&labels=watchdog-alarm" \
+              | python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d) if isinstance(d,list) else 0)" || echo 0)
+            if [ "$OPEN" = "0" ]; then
+              curl -s -X POST -H "Authorization: Bearer $DM_PAT" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/wesisad5/grind-engine/issues" \
+                -d '{"title":"WATCHDOG: grind-engine silent >26h","body":"No commit on main for >26h. The agent-cron substrate may have stalled (see the 2026-11-10..20 incident: 528 fires, 0 executed turns). Check cron jobs (grind-refresh executor 540500 + mega-loop 519320) and refresh cadence. Closing this issue resets the alarm. (Hosted by deadman-watchdog in wesisad5/build-framework)","labels":["watchdog-alarm"]}' \
+                > /dev/null
+              echo "ALARM ISSUE OPENED"
+            else
+              echo "alarm already open (dedup)"
+            fi
+          else
+            echo "healthy"
+          fi
