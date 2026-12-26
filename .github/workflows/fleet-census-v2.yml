@@ -1,0 +1,46 @@
+name: fleet-census-v2
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  census:
+    runs-on: ubuntu-latest
+    steps:
+      - name: HF probes (token integrity + dataset visibility + fleet truth)
+        env:
+          HFT: ${{ secrets.HFT }}
+        run: |
+          echo "=== 0) secret integrity (length + prefix only) ==="
+          echo "len=${#HFT} prefix=${HFT:0:5}"
+          echo "=== 1) dataset info NO AUTH (is assets dataset still public?) ==="
+          curl -s -m 30 "https://huggingface.co/api/datasets/elizabethadams5935/genai-public-corpus-study-assets" -o /tmp/info.json -w "info-noauth HTTP %{http_code}\n"
+          head -c 400 /tmp/info.json; echo
+          echo "=== 2) commits NO AUTH ==="
+          curl -s -m 60 "https://huggingface.co/api/datasets/elizabethadams5935/genai-public-corpus-study-assets/commits/main?limit=30" -o /tmp/c2.json -w "commits-noauth HTTP %{http_code}\n"
+          python3 -c "
+import json
+try:
+    d=json.load(open('/tmp/c2.json'))
+    if isinstance(d,list):
+        from collections import Counter
+        ch=Counter(); hr=Counter()
+        for c in d:
+            ch[c.get('title','').split(':')[0].replace('chain','').strip()]+=1
+            hr[c.get('date','?')[:13]]+=1
+        print('commits:', len(d))
+        print('chains:', dict(ch.most_common()))
+        print('per_hour:', dict(sorted(hr.items())))
+        print('newest:', d[0].get('date'), d[0].get('title'))
+    else: print('not-list:', str(d)[:300])
+except Exception as e: print('parse fail:', e); print(open('/tmp/c2.json').read()[:300])
+"
+          echo "=== 3) tree NO AUTH (top level) ==="
+          curl -s -m 60 "https://huggingface.co/api/datasets/elizabethadams5935/genai-public-corpus-study-assets/tree/main?recursive=false" -o /tmp/t1.json -w "tree-noauth HTTP %{http_code}\n"
+          head -c 500 /tmp/t1.json; echo
+          echo "=== 4) resolve HEAD NO AUTH (index/w3-b.data) ==="
+          curl -s -m 30 -I -L "https://huggingface.co/datasets/elizabethadams5935/genai-public-corpus-study-assets/resolve/main/index/w3-b.data" -w "resolve-noauth HTTP %{http_code}\n" -o /dev/null
+          echo "=== 5) whoami WITH TOKEN ==="
+          curl -s -m 30 -H "Authorization: Bearer $HFT" "https://huggingface.co/api/whoami-v2" -w " whoami HTTP %{http_code}\n" | head -c 400; echo
+          echo "=== 6) grind-payload info NO AUTH (expect 401/404 if private) ==="
+          curl -s -m 30 "https://huggingface.co/api/datasets/elizabethadams5935/grind-payload" -o /dev/null -w "payload-info-noauth HTTP %{http_code}\n"
